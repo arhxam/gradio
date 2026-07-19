@@ -254,6 +254,23 @@ export async function executeWorkflow(
 		return `"${port.label}" is missing — an upstream node may have failed`;
 	}
 
+	// Find the first input port wired to an already-failed node, if any. Unlike
+	// the per-kind `port.required` guards below, this does not depend on the
+	// port being marked `required` — fn nodes built from bound Python functions
+	// don't set that flag, so without this check a downstream node would run
+	// with `null` for the missing input instead of being skipped.
+	function failed_input_port(node: WFNode): Port | null {
+		for (const port of node.inputs ?? []) {
+			const edge = edges.find(
+				(e) => e.to_node_id === node.id && e.to_port_id === port.id
+			);
+			if (edge && failed_nodes.has(edge.from_node_id)) {
+				return port;
+			}
+		}
+		return null;
+	}
+
 	// Seed input nodes (including component nodes with no incoming edges)
 	for (const node of nodes.filter((n) => {
 		if (n.kind === "input") return true;
@@ -282,6 +299,21 @@ export async function executeWorkflow(
 
 	async function executeNode(node: WFNode): Promise<void> {
 		if (signal?.aborted) return;
+
+		// Skip any node whose input is wired to a node that already failed, and
+		// propagate the failure downstream. This mirrors the containment that
+		// space/model/dataset nodes get from their required-input guard, but also
+		// covers fn nodes (whose ports aren't marked `required`), so a downstream
+		// function is not run with `null` for an input its failed upstream was
+		// supposed to produce.
+		const failed_port = failed_input_port(node);
+		if (failed_port) {
+			mark_node_failed(
+				node,
+				new Error(missing_input_message(node, failed_port))
+			);
+			return;
+		}
 
 		// Component nodes with no incoming edges act as inputs
 		const isComponentInput =

@@ -727,4 +727,79 @@ describe("executeWorkflow — cascading failure messages", () => {
 		expect(errors.d).toContain('"Prompt" is missing');
 		expect(errors.d).toContain("moondream2");
 	});
+
+	test("downstream fn node is skipped when upstream fails (port not marked required)", async () => {
+		const failingFn = "boom";
+		const downstreamFn = "consumer";
+		const callFn = vi.fn().mockImplementation(async (name: string) => {
+			if (name === failingFn) {
+				return JSON.stringify({
+					error: "Upstream raised",
+					error_type: "unknown",
+					suggestion: ""
+				});
+			}
+			return JSON.stringify(["ok"]);
+		});
+
+		const upstream: OperatorNode = {
+			id: "u",
+			role: "operator",
+			kind: "fn",
+			label: "first",
+			fn: failingFn,
+			inputs: [],
+			outputs: [{ id: "out", label: "Text", type: "text" }],
+			data: {},
+			x: 0,
+			y: 0,
+			width: 200,
+			height: 80,
+			runtime: "client"
+		};
+		// fn nodes built from bound Python functions do not set `required` on
+		// their input ports (see `_workflow_from_bind` / `list_bound_fns`).
+		const downstream: OperatorNode = {
+			id: "d",
+			role: "operator",
+			kind: "fn",
+			label: "second",
+			fn: downstreamFn,
+			inputs: [{ id: "in", label: "x", type: "text" }],
+			outputs: [{ id: "out", label: "output", type: "text" }],
+			data: {},
+			x: 0,
+			y: 0,
+			width: 200,
+			height: 80,
+			runtime: "client"
+		};
+		const edge: WFEdge = {
+			id: "e1",
+			from_node_id: "u",
+			from_port_id: "out",
+			to_node_id: "d",
+			to_port_id: "in",
+			type: "text"
+		};
+
+		const { onStatus, statuses, errors } = statusBag();
+		await executeWorkflow(
+			emptyV2([upstream, downstream], [], [edge]),
+			onStatus,
+			() => {},
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			callFn as unknown as Parameters<typeof executeWorkflow>[7],
+			undefined
+		);
+
+		// The downstream function body must never run with the missing input.
+		expect(callFn).not.toHaveBeenCalledWith(downstreamFn, expect.anything());
+		expect(statuses.d).toBe("error");
+		expect(errors.d).toContain('"x" is missing');
+		expect(errors.d).toContain("first");
+	});
 });
